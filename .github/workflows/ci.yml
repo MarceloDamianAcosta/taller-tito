@@ -32,3 +32,7 @@ jobs:
 
       - name: Typecheck
         run: pnpm run typecheck
+
+      # Compila la app (nuxt build) y prueba la API contra ese build.
+      - name: Test
+        run: pnpm run test
