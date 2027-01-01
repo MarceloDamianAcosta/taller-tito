@@ -39,10 +39,12 @@ export default defineEventHandler(async (event) => {
   const aTiempo = conEntrega.filter(o => !o.fechaPrometida || o.fechaFinalizacion! <= o.fechaPrometida)
   const entregasPorcentaje = conEntrega.length > 0 ? Math.round((aTiempo.length / conEntrega.length) * 100) : 0
 
+  // Solo OTs del período y no anuladas, para que el % sea sobre el mismo universo.
+  const otIds = new Set(allOts.map(o => o.nroOt))
   const otsConNcIds = new Set(
     db.select({ otId: noConformidades.otId }).from(noConformidades)
       .where(desde ? gte(noConformidades.fecha, desde) : undefined)
-      .all().map(r => r.otId)
+      .all().map(r => r.otId).filter(id => otIds.has(id))
   )
 
   const totalNc = db.select({ c: count() }).from(noConformidades)

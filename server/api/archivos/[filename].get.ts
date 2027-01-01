@@ -7,7 +7,7 @@ export default defineEventHandler(async (event) => {
 
   const filename = getRouterParam(event, 'filename')!
 
-  if (filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
+  if (filename === '..' || filename.includes('/') || filename.includes('\\')) {
     throw createError({ statusCode: 400, message: 'Nombre de archivo inválido' })
   }
 

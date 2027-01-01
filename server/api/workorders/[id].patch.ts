@@ -1,5 +1,5 @@
 import { db } from '../../db/index'
-import { ordenTrabajo, controlCalidad, otMaquinas, otHistorial } from '../../db/schema'
+import { ordenTrabajo, controlCalidad, otMaquinas, otHistorial, operarios } from '../../db/schema'
 import { eq } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
@@ -13,7 +13,11 @@ export default defineEventHandler(async (event) => {
   if (!existing) throw createError({ statusCode: 404, message: 'Orden de trabajo no encontrada' })
 
   const body = await readBody(event)
-  const { nro_ot, created_at, force, operario_id, ...fields } = body
+  const { nro_ot, created_at, operario_id, ...fields } = body
+
+  if (fields.estado !== undefined && !ordenTrabajo.estado.enumValues.includes(fields.estado)) {
+    throw createError({ statusCode: 400, message: 'Estado inválido' })
+  }
 
   // Cualquier cambio de estado (incluido anular y reactivar) requiere operario.
   const estadoChanged = fields.estado !== undefined && fields.estado !== existing.estado
@@ -21,14 +25,15 @@ export default defineEventHandler(async (event) => {
   if (estadoChanged && !operarioId) {
     throw createError({ statusCode: 400, message: 'Indicá el operario que hizo el trabajo' })
   }
+  if (estadoChanged && !db.select().from(operarios).where(eq(operarios.id, operarioId!)).get()) {
+    throw createError({ statusCode: 400, message: 'El operario no existe' })
+  }
 
-  if (fields.estado === 'Entregado' && force !== true) {
+  // MDD regla 3: sin excepciones, no se entrega sin control de calidad.
+  if (estadoChanged && fields.estado === 'Entregado') {
     const cc = db.select().from(controlCalidad).where(eq(controlCalidad.otId, id)).get()
     if (!cc) {
-      throw createError({
-        statusCode: 409,
-        data: { warning: 'sin_control_calidad', message: 'Sin control de calidad' }
-      })
+      throw createError({ statusCode: 409, message: 'Completá el control de calidad antes de entregar la OT' })
     }
   }
 
@@ -40,15 +45,7 @@ export default defineEventHandler(async (event) => {
     fields.motivo_anulacion = null
   }
 
-  const fechaFinalizacionCheck = fields.fecha_finalizacion ?? existing.fechaFinalizacion
-  const fechaPrometida = fields.fecha_prometida ?? existing.fechaPrometida
-  const motivoRetraso = fields.motivo_retraso ?? existing.motivoRetraso
-
-  if (fechaFinalizacionCheck && fechaPrometida && fechaFinalizacionCheck > fechaPrometida && !motivoRetraso) {
-    throw createError({ statusCode: 400, message: 'Se requiere motivo de retraso cuando la fecha de finalización supera la fecha prometida' })
-  }
-
-  const updateData: Record<string, unknown> = {}
+  const updateData: Partial<typeof ordenTrabajo.$inferInsert> = {}
   if (fields.cliente_id !== undefined) updateData.clienteId = Number(fields.cliente_id)
   if (fields.descripcion !== undefined) updateData.descripcion = fields.descripcion
   if (fields.que_se_controla !== undefined) updateData.queSeControla = fields.que_se_controla?.trim() || null
@@ -73,34 +70,42 @@ export default defineEventHandler(async (event) => {
     }
   }
 
-  if (Array.isArray(fields.maquina_ids)) {
-    const uniqueIds: number[] = Array.from(new Set(
-      (fields.maquina_ids as unknown[])
-        .map(v => Number(v))
-        .filter((n): n is number => Number.isInteger(n) && n > 0)
-    ))
-    db.delete(otMaquinas).where(eq(otMaquinas.otId, id)).run()
-    if (uniqueIds.length > 0) {
-      db.insert(otMaquinas).values(uniqueIds.map(mid => ({ otId: id, maquinaId: mid }))).run()
+  // MDD regla 2. Se valida sobre cómo va a quedar la OT: incluye la fecha que se
+  // completa sola al finalizar y los campos que se están borrando.
+  const final = { ...existing, ...updateData }
+  if (final.estado !== 'Anulada' && final.fechaFinalizacion && final.fechaPrometida
+    && final.fechaFinalizacion > final.fechaPrometida && !final.motivoRetraso?.trim()) {
+    throw createError({ statusCode: 400, message: 'Se requiere motivo de retraso cuando la fecha de finalización supera la fecha prometida' })
+  }
+
+  db.transaction((tx) => {
+    if (Array.isArray(fields.maquina_ids)) {
+      const uniqueIds: number[] = Array.from(new Set(
+        (fields.maquina_ids as unknown[])
+          .map(v => Number(v))
+          .filter((n): n is number => Number.isInteger(n) && n > 0)
+      ))
+      tx.delete(otMaquinas).where(eq(otMaquinas.otId, id)).run()
+      if (uniqueIds.length > 0) {
+        tx.insert(otMaquinas).values(uniqueIds.map(mid => ({ otId: id, maquinaId: mid }))).run()
+      }
     }
-  }
 
-  if (Object.keys(updateData).length === 0) {
-    return db.select().from(ordenTrabajo).where(eq(ordenTrabajo.nroOt, id)).get()
-  }
+    if (Object.keys(updateData).length > 0) {
+      tx.update(ordenTrabajo).set(updateData).where(eq(ordenTrabajo.nroOt, id)).run()
+    }
 
-  db.update(ordenTrabajo).set(updateData).where(eq(ordenTrabajo.nroOt, id)).run()
-
-  if (estadoChanged) {
-    db.insert(otHistorial).values({
-      otId: id,
-      userId: session.user.id,
-      operarioId,
-      estadoAnterior: existing.estado,
-      estadoNuevo: fields.estado,
-      fecha: new Date().toISOString()
-    }).run()
-  }
+    if (estadoChanged) {
+      tx.insert(otHistorial).values({
+        otId: id,
+        userId: session.user!.id,
+        operarioId,
+        estadoAnterior: existing.estado,
+        estadoNuevo: fields.estado,
+        fecha: new Date().toISOString()
+      }).run()
+    }
+  })
 
   return db.select().from(ordenTrabajo).where(eq(ordenTrabajo.nroOt, id)).get()
 })

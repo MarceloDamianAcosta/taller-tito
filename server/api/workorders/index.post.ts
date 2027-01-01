@@ -1,5 +1,5 @@
 import { db } from '../../db/index'
-import { ordenTrabajo, otMaquinas, otHistorial } from '../../db/schema'
+import { ordenTrabajo, otMaquinas, otHistorial, operarios } from '../../db/schema'
 import { eq } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
@@ -17,35 +17,44 @@ export default defineEventHandler(async (event) => {
   const operarioId = operario_id != null ? Number(operario_id) : null
   if (!operarioId) throw createError({ statusCode: 400, message: 'Indicá el operario que recepcionó la OT' })
 
-  const result = db.insert(ordenTrabajo).values({
-    clienteId: Number(cliente_id),
-    descripcion: descripcion.trim(),
-    queSeControla: que_se_controla?.trim() || null,
-    fechaIngreso: fecha_ingreso,
-    fechaPrometida: fecha_prometida || null,
-    tiempoEstimadoHs: tiempo_estimado_hs ? Number(tiempo_estimado_hs) : null,
-    observaciones: observaciones?.trim() || null,
-    estado: 'Recepcionado'
-  }).run()
-
-  const otId = Number(result.lastInsertRowid)
-
-  if (Array.isArray(maquina_ids) && maquina_ids.length > 0) {
-    const uniqueIds = [...new Set(maquina_ids.map(Number).filter(n => Number.isInteger(n) && n > 0))]
-    if (uniqueIds.length > 0) {
-      db.insert(otMaquinas).values(uniqueIds.map(mid => ({ otId, maquinaId: mid }))).run()
-    }
+  if (!db.select().from(operarios).where(eq(operarios.id, operarioId)).get()) {
+    throw createError({ statusCode: 400, message: 'El operario no existe' })
   }
 
-  // Historial: quién recepcionó la OT al crearla.
-  db.insert(otHistorial).values({
-    otId,
-    userId: session.user.id,
-    operarioId,
-    estadoAnterior: null,
-    estadoNuevo: 'Recepcionado',
-    fecha: new Date().toISOString()
-  }).run()
+  // Todo o nada: si falla algún paso no queda una OT sin máquinas o sin historial.
+  const otId = db.transaction((tx) => {
+    const result = tx.insert(ordenTrabajo).values({
+      clienteId: Number(cliente_id),
+      descripcion: descripcion.trim(),
+      queSeControla: que_se_controla?.trim() || null,
+      fechaIngreso: fecha_ingreso,
+      fechaPrometida: fecha_prometida || null,
+      tiempoEstimadoHs: tiempo_estimado_hs ? Number(tiempo_estimado_hs) : null,
+      observaciones: observaciones?.trim() || null,
+      estado: 'Recepcionado'
+    }).run()
+
+    const id = Number(result.lastInsertRowid)
+
+    if (Array.isArray(maquina_ids) && maquina_ids.length > 0) {
+      const uniqueIds = [...new Set(maquina_ids.map(Number).filter(n => Number.isInteger(n) && n > 0))]
+      if (uniqueIds.length > 0) {
+        tx.insert(otMaquinas).values(uniqueIds.map(mid => ({ otId: id, maquinaId: mid }))).run()
+      }
+    }
+
+    // Historial: quién recepcionó la OT al crearla.
+    tx.insert(otHistorial).values({
+      otId: id,
+      userId: session.user!.id,
+      operarioId,
+      estadoAnterior: null,
+      estadoNuevo: 'Recepcionado',
+      fecha: new Date().toISOString()
+    }).run()
+
+    return id
+  })
 
   const created = db.select().from(ordenTrabajo).where(eq(ordenTrabajo.nroOt, otId)).get()
   return created

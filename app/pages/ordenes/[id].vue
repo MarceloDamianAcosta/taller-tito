@@ -128,8 +128,6 @@ async function saveEdit() {
 
 const savingEstado = ref(false)
 const estadoError = ref('')
-const showForceModal = ref(false)
-const pendingEstado = ref('')
 const clienteConformeEntrega = ref<boolean | null>(null)
 
 // Selección de operario al cambiar estado (TITO-115)
@@ -137,6 +135,16 @@ const showOperarioModal = ref(false)
 const operarioModalEstado = ref('')
 const selectedOperarioId = ref<number | undefined>(undefined)
 const operarioModalError = ref('')
+const motivoRetrasoModal = ref('')
+
+// Si se terminó después de lo prometido el motivo es obligatorio (MDD regla 2).
+// Al finalizar sin fecha cargada, el server pone la de hoy.
+const pideMotivoRetraso = computed(() => {
+  const o = ot.value
+  if (!o?.fechaPrometida || o.motivoRetraso) return false
+  const hoy = operarioModalEstado.value === 'Finalizado' ? new Date().toISOString().slice(0, 10) : ''
+  return (o.fechaFinalizacion || hoy) > o.fechaPrometida
+})
 
 // Mientras el modal de operario está abierto, el botón atrás queda trabado (TITO-120).
 const { blocked } = useBackGuard()
@@ -155,6 +163,7 @@ function onOperarioCreated(payload: { id: number, nombre: string }) {
 // Abre el modal "¿qué operario hizo este trabajo?" antes de confirmar el cambio.
 function pedirOperario(next: string) {
   operarioModalEstado.value = next
+  motivoRetrasoModal.value = ''
   selectedOperarioId.value = undefined
   operarioModalError.value = ''
   showOperarioModal.value = true
@@ -163,6 +172,10 @@ function pedirOperario(next: string) {
 async function confirmarCambioEstado() {
   if (!selectedOperarioId.value) {
     operarioModalError.value = 'Elegí el operario'
+    return
+  }
+  if (pideMotivoRetraso.value && !motivoRetrasoModal.value.trim()) {
+    operarioModalError.value = 'Indicá el motivo de retraso'
     return
   }
   await cambiarEstado(operarioModalEstado.value)
@@ -181,27 +194,21 @@ watch(() => ot.value?.estado, (e) => {
   }
 }, { immediate: true })
 
-async function cambiarEstado(next: string, force = false) {
+async function cambiarEstado(next: string) {
   estadoError.value = ''
   operarioModalError.value = ''
   savingEstado.value = true
   try {
     const body: Record<string, unknown> = { estado: next, operario_id: selectedOperarioId.value ?? null }
-    if (force) body.force = true
+    if (pideMotivoRetraso.value) body.motivo_retraso = motivoRetrasoModal.value.trim()
     if (next === 'Entregado' && clienteConformeEntrega.value !== null) {
       body.cliente_conforme = clienteConformeEntrega.value
     }
     await $fetch(`/api/workorders/${id.value}`, { method: 'PATCH', body })
-    showForceModal.value = false
     showOperarioModal.value = false
     await refresh()
   } catch (e: any) {
-    if (e.status === 409 && e.data?.warning === 'sin_control_calidad') {
-      // Operario ya elegido; pasamos a confirmar la entrega sin CC.
-      pendingEstado.value = next
-      showOperarioModal.value = false
-      showForceModal.value = true
-    } else if (showOperarioModal.value) {
+    if (showOperarioModal.value) {
       operarioModalError.value = e.data?.message || 'Error al cambiar estado'
     } else {
       estadoError.value = e.data?.message || 'Error al cambiar estado'
@@ -209,10 +216,6 @@ async function cambiarEstado(next: string, force = false) {
   } finally {
     savingEstado.value = false
   }
-}
-
-async function confirmarEntregaForzada() {
-  await cambiarEstado(pendingEstado.value, true)
 }
 
 const showAnularModal = ref(false)
@@ -867,6 +870,18 @@ function formatDate(iso: string | null | undefined) {
               <OperariosQuickAdd @created="onOperarioCreated" />
             </div>
           </UFormField>
+          <UFormField
+            v-if="pideMotivoRetraso"
+            label="Motivo de retraso"
+            required
+          >
+            <UTextarea
+              v-model="motivoRetrasoModal"
+              :rows="2"
+              class="w-full"
+              placeholder="La fecha prometida ya pasó: ¿por qué se atrasó?"
+            />
+          </UFormField>
           <UAlert
             v-if="operarioModalError"
             color="error"
@@ -884,41 +899,6 @@ function formatDate(iso: string | null | undefined) {
               color="primary"
               :loading="savingEstado"
               @click="confirmarCambioEstado"
-            />
-          </div>
-        </div>
-      </template>
-    </UModal>
-
-    <UModal v-model:open="showForceModal">
-      <template #content>
-        <div class="p-5 space-y-4">
-          <div class="flex items-start gap-3">
-            <UIcon
-              name="i-lucide-alert-triangle"
-              class="size-6 text-yellow-500 shrink-0 mt-0.5"
-            />
-            <div>
-              <h3 class="text-base font-semibold text-gray-900 dark:text-white">
-                Sin Control de Calidad
-              </h3>
-              <p class="text-sm text-gray-600 dark:text-gray-400 mt-1">
-                ¿Seguro que querés marcar como Entregado? Todavía no completaste el Control de Calidad.
-              </p>
-            </div>
-          </div>
-          <div class="flex justify-end gap-2">
-            <UButton
-              label="Cancelar"
-              color="neutral"
-              variant="subtle"
-              @click="showForceModal = false"
-            />
-            <UButton
-              label="Marcar igual"
-              color="warning"
-              :loading="savingEstado"
-              @click="confirmarEntregaForzada"
             />
           </div>
         </div>

@@ -58,7 +58,7 @@ export default defineEventHandler(async (event) => {
       ...r,
       maquinas: ms,
       maquinasNombres: ms.map(m => m.nombre).join(', '),
-      isOverdue: !!(r.fechaPrometida && r.fechaPrometida < today && r.estado !== 'Entregado')
+      isOverdue: !!(r.fechaPrometida && r.fechaPrometida < today && r.estado !== 'Entregado' && r.estado !== 'Anulada')
     }
   })
 })
